@@ -301,7 +301,11 @@ impl<'a> EventReader<'a> {
         let legacy_version = version_before_framing(&legacy_events, false);
         let version = match (modern_version, legacy_version) {
             (Some((modern_at, modern)), Some((legacy_at, legacy))) => {
-                Some(if modern_at <= legacy_at { modern } else { legacy })
+                Some(if modern_at <= legacy_at {
+                    modern
+                } else {
+                    legacy
+                })
             }
             (Some((_, version)), None) | (None, Some((_, version))) => Some(version),
             (None, None) => None,
@@ -321,11 +325,10 @@ impl<'a> EventReader<'a> {
                         if event.id != EXTENDED_ID {
                             return false;
                         }
-                        let consumed_as_extended = modern_events.iter().any(
-                            |(modern_offset, modern_event)| {
+                        let consumed_as_extended =
+                            modern_events.iter().any(|(modern_offset, modern_event)| {
                                 *modern_offset == *offset && modern_event.id > 255
-                            },
-                        );
+                            });
                         // A literal event 172 at the end needs only its value
                         // byte. If more bytes follow, a modern header overrun
                         // is damage, not evidence for a legacy reading.
@@ -383,12 +386,15 @@ impl<'a> EventReader<'a> {
         let offset = self.base + start;
         let first = self.buf[start];
         let (id, id_len) = if first as u32 == EXTENDED_ID && !self.literal_172 {
-            let raw = self.buf.get(start + 1..start + 5).ok_or(ReadError::EventOverrun {
-                offset,
-                id: EXTENDED_ID,
-                needed: 4,
-                available: self.buf.len().saturating_sub(start + 1),
-            })?;
+            let raw = self
+                .buf
+                .get(start + 1..start + 5)
+                .ok_or(ReadError::EventOverrun {
+                    offset,
+                    id: EXTENDED_ID,
+                    needed: 4,
+                    available: self.buf.len().saturating_sub(start + 1),
+                })?;
             let id = u32::from_le_bytes(raw.try_into().unwrap());
             if id <= 255 {
                 return Err(ReadError::InvalidEventId { offset, id });
@@ -480,12 +486,15 @@ fn version_before_framing(
             event.id == EXTENDED_ID
         }
     });
-    events.iter().enumerate().find_map(|(index, (offset, event))| {
-        if framing.is_some_and(|framing| framing <= index) {
-            return None;
-        }
-        version_of_event(event).map(|version| (*offset, version))
-    })
+    events
+        .iter()
+        .enumerate()
+        .find_map(|(index, (offset, event))| {
+            if framing.is_some_and(|framing| framing <= index) {
+                return None;
+            }
+            version_of_event(event).map(|version| (*offset, version))
+        })
 }
 
 impl Iterator for EventReader<'_> {

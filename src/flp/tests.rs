@@ -358,25 +358,18 @@ fn an_exported_song_passes_the_alignment_checks_and_reads_back() {
 fn playlist_width_uses_version_and_marker_and_windows_use_source_type() {
     let records = [
         playlist_item(80, 0x5001, 384, (1, 384)),
-        playlist_item(
-            80,
-            0,
-            384,
-            ((0.25f32).to_bits(), (-1.0f32).to_bits()),
-        ),
+        playlist_item(80, 0, 384, ((0.25f32).to_bits(), (-1.0f32).to_bits())),
         playlist_item(80, 0x5001, 384, (u32::MAX, u32::MAX)),
-        playlist_item(
-            80,
-            0x5001,
-            384,
-            ((-1.0f32).to_bits(), (-1.0f32).to_bits()),
-        ),
+        playlist_item(80, 0x5001, 384, ((-1.0f32).to_bits(), (-1.0f32).to_bits())),
     ];
     let data = records.concat();
     let parsed = items(&data, "25.2.5", Some(7)).unwrap();
     assert_eq!(parsed.len(), 4);
     assert_eq!(parsed[0].window, Some((1.0, 384.0)));
-    assert_eq!(parsed[1].window, None, "an unset end hides the whole window");
+    assert_eq!(
+        parsed[1].window, None,
+        "an unset end hides the whole window"
+    );
     assert_eq!(parsed[2].window, None);
     assert_eq!(parsed[3].window, None, "legacy float -1 is also unset");
 
@@ -415,12 +408,7 @@ fn playlist_layout_metadata_is_authoritative() {
 fn channel_and_pattern_windows_do_not_share_a_float_threshold() {
     let data = [
         playlist_item(80, 0x5001, 384, (1, 2)),
-        playlist_item(
-            80,
-            0,
-            384,
-            ((0.25f32).to_bits(), (0.5f32).to_bits()),
-        ),
+        playlist_item(80, 0, 384, ((0.25f32).to_bits(), (0.5f32).to_bits())),
     ]
     .concat();
     let parsed = items(&data, "25.2.5", Some(7)).unwrap();
@@ -510,7 +498,10 @@ fn extended_fixed_width_payloads_round_trip_through_the_container() {
     };
     let bytes = file.to_bytes().unwrap();
     let decoded = FlpFile::parse(&bytes).unwrap();
-    assert_eq!(decoded.events().collect::<Vec<_>>(), events.iter().collect::<Vec<_>>());
+    assert_eq!(
+        decoded.events().collect::<Vec<_>>(),
+        events.iter().collect::<Vec<_>>()
+    );
     assert_eq!(decoded.to_bytes().unwrap(), bytes);
 }
 
@@ -520,7 +511,10 @@ fn malformed_extended_event_ids_are_reported() {
         .next()
         .unwrap()
         .unwrap_err();
-    assert!(matches!(truncated, error::ReadError::EventOverrun { id: 0xAC, .. }));
+    assert!(matches!(
+        truncated,
+        error::ReadError::EventOverrun { id: 0xAC, .. }
+    ));
 
     // Three bytes after the escape must not be hidden by reading two legacy
     // events instead of reporting the truncated extended ID.
@@ -528,13 +522,19 @@ fn malformed_extended_event_ids_are_reported() {
         .next()
         .unwrap()
         .unwrap_err();
-    assert!(matches!(truncated, error::ReadError::EventOverrun { id: 0xAC, .. }));
+    assert!(matches!(
+        truncated,
+        error::ReadError::EventOverrun { id: 0xAC, .. }
+    ));
 
     let invalid = event::EventReader::new(&[0xAC, 0x9C, 0, 0, 0], 0)
         .next()
         .unwrap()
         .unwrap_err();
-    assert!(matches!(invalid, error::ReadError::InvalidEventId { id: 156, .. }));
+    assert!(matches!(
+        invalid,
+        error::ReadError::InvalidEventId { id: 156, .. }
+    ));
 }
 
 #[test]
@@ -586,7 +586,11 @@ fn real_fl_fixtures_round_trip_and_import() {
 
     let modern_file = FlpFile::parse(modern).unwrap();
     assert!(modern_file.events().any(|event| event.id == 0xC000_0101));
-    assert!(modern_file.events().any(|event| event.id == id::PLAYLIST_FIX));
+    assert!(
+        modern_file
+            .events()
+            .any(|event| event.id == id::PLAYLIST_FIX)
+    );
     let modern_playlist = playlist(&modern_file);
     assert_eq!(modern_playlist.len(), 4);
     assert_eq!(modern_playlist[0].window, Some((0.0, 384.0)));

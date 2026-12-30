@@ -151,7 +151,10 @@ fn slot_events(slot: &Slot, track: u16, k: u8) -> Vec<Event> {
         Event::new_byte(COLOR_FLAG, Value::U8(0)),
     ];
     if !slot.state.is_empty() {
-        ev.push(Event::new_byte(PLUGIN_STATE, Value::var(slot.state.clone())));
+        ev.push(Event::new_byte(
+            PLUGIN_STATE,
+            Value::var(slot.state.clone()),
+        ));
     }
     ev
 }

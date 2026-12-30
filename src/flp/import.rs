@@ -167,8 +167,14 @@ fn read_file(bytes: &[u8]) -> Result<File, String> {
 fn release(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.split('.');
     let major: u32 = parts.next()?.trim().parse().ok()?;
-    let minor: u32 = parts.next().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
-    let patch: u32 = parts.next().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
+    let minor: u32 = parts
+        .next()
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or(0);
+    let patch: u32 = parts
+        .next()
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or(0);
     Some((major, minor, patch))
 }
 
@@ -766,8 +772,7 @@ pub(crate) fn items(data: &[u8], version: &str, flags: Option<u32>) -> Option<Ve
                 }
             } else {
                 let value = f32::from_bits(raw);
-                (raw != u32::MAX && value.is_finite() && value != -1.0)
-                    .then_some(f64::from(value))
+                (raw != u32::MAX && value.is_finite() && value != -1.0).then_some(f64::from(value))
             }
         };
         Item {
