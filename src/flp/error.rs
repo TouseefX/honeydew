@@ -22,19 +22,25 @@ pub enum ReadError {
 
     EventOverrun {
         offset: usize,
-        id: u8,
+        id: u32,
         needed: u64,
         available: usize,
     },
 
     PrefixTruncated {
         offset: usize,
-        id: u8,
+        id: u32,
     },
 
     PrefixOverflow {
         offset: usize,
-        id: u8,
+        id: u32,
+    },
+
+    /// An escape was followed by an ID that FL itself would write as one byte.
+    InvalidEventId {
+        offset: usize,
+        id: u32,
     },
 }
 
@@ -45,7 +51,8 @@ impl ReadError {
             ReadError::ChunkOverrun { offset, .. }
             | ReadError::EventOverrun { offset, .. }
             | ReadError::PrefixTruncated { offset, .. }
-            | ReadError::PrefixOverflow { offset, .. } => offset,
+            | ReadError::PrefixOverflow { offset, .. }
+            | ReadError::InvalidEventId { offset, .. } => offset,
         }
     }
 }
@@ -56,7 +63,7 @@ pub enum WriteError {
     KindMismatch {
         tag: Tag,
         index: usize,
-        id: u8,
+        id: u32,
         expected: Kind,
         got: Kind,
     },
@@ -98,6 +105,12 @@ impl std::fmt::Display for ReadError {
                 write!(
                     f,
                     "event {id} at offset {offset:#x}: length prefix does not fit in 64 bits"
+                )
+            }
+            ReadError::InvalidEventId { offset, id } => {
+                write!(
+                    f,
+                    "event at offset {offset:#x}: extended ID {id} should be written as a one-byte ID"
                 )
             }
         }

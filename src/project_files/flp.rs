@@ -20,7 +20,7 @@ use super::FileEvent;
 use super::{LOAD_FAILED, ProjectFiles, UNZIPPED_FOLDER, created_now, stand_ins, stem};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{RECORDINGS_FOLDER, SAMPLES_FOLDER};
-use crate::flm::chunk::ContentPath;
+use crate::flm::chunk::{ContentPath, ContentRoot};
 use crate::flp::import::{SampleRef, file_name, file_stem};
 use crate::panels::cstm::{load_dw_program, load_dw_programs, pick_dw_program};
 use crate::sample_cache::{SampleCache, reader};
@@ -70,10 +70,13 @@ impl ProjectFiles {
             }
         };
         let (mut song, notices) = (imported.song, imported.notices);
-        let dir = self
-            .user
-            .clone()
-            .map(|u| u.join(UNZIPPED_FOLDER).join(stem(path)));
+        // With no user folder, retain FLP samples in this session's copies
+        // under a relative user shorthand. A found sample must not be dropped
+        // merely because there is nowhere persistent to copy it.
+        let dir = Some(match self.user.as_deref() {
+            Some(user) => user.join(UNZIPPED_FOLDER).join(stem(path)),
+            None => Path::new(UNZIPPED_FOLDER).join(stem(path)),
+        });
         self.missing.clear();
         let mut missing = Vec::new();
         let (zones, samples): (Vec<&SampleRef>, Vec<&SampleRef>) =
@@ -260,6 +263,7 @@ impl ProjectFiles {
     }
 
     /// Keeps `data` as `<dir>/<name>` in the user folder: its shorthand and path, `None` when it cannot be written.
+    /// Without a user folder, an FLP's found sample is kept in this session's copies instead of being lost.
     fn keep_sample(
         &mut self,
         dir: &Path,
@@ -267,6 +271,24 @@ impl ProjectFiles {
         data: &[u8],
     ) -> Option<(ContentPath, PathBuf)> {
         let path = dir.join(name);
+        if self.user.is_none() {
+            if !path.is_relative() || !Self::stays_inside(&path) {
+                return None;
+            }
+            self.user_copies.put(path.clone(), data).ok()?;
+            let relative = path
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            return Some((
+                ContentPath::Shorthand {
+                    root: ContentRoot::User,
+                    relative,
+                },
+                path,
+            ));
+        }
         self.write_user_file(&path, data.to_vec()).ok()?;
         Some((self.user_shorthand(&path)?, path))
     }
@@ -587,6 +609,41 @@ mod tests {
             ]
         );
         assert_eq!(files.missing_names(), ["FPC_Kick_01.wav"]);
+    }
+
+    #[test]
+    fn an_archived_sample_survives_without_a_user_folder() {
+        let project = flp(
+            96,
+            vec![
+                ev(id::VERSION, Value::var(b"24.2.2.4597\0".to_vec())),
+                ev(id::CH_NEW, Value::U16(0)),
+                ev(id::CH_TYPE, Value::U8(0)),
+                ev(id::DISPLAY_NAME, utf16("Vox")),
+                ev(id::SAMPLE_PATH, utf16(r"C:\Users\me\Samples\vox.wav")),
+            ],
+        );
+        let wav = honeydew_audio::wav_writer::float32_wav(44_100, &[[0.5f32; 64]]);
+        let zip = crate::zip::write(&[
+            ("Beat.flp".into(), project),
+            ("samples/vox.wav".into(), wav.clone()),
+        ])
+        .unwrap();
+        let mut files =
+            ProjectFiles::with_provider(Box::new(MemFiles::with_file("Beat.zip", &zip)));
+        files.user = None;
+        files.open();
+        let song = files.poll(&mut Song::default()).expect("the project opens");
+        assert_eq!(
+            song.channels[1].kind,
+            ChannelKind::Synth(SynthKind::DwSampler)
+        );
+        let shorthand = ContentPath::Shorthand {
+            root: ContentRoot::User,
+            relative: "Unzipped songs/Beat/vox.wav".into(),
+        };
+        assert_eq!(reader(&files)(&shorthand).unwrap(), wav);
+        assert!(files.user_file_exists(Path::new("Unzipped songs/Beat/vox.wav")));
     }
 
     #[test]

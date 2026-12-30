@@ -24,6 +24,7 @@ use std::path::{Component, Path, PathBuf};
 use super::ProjectFiles;
 use crate::flm::chunk::{ContentPath, ContentRoot};
 use crate::song::ModuleInstance;
+use crate::ui::main_menu::SongLibrary;
 use crate::ui::main_menu::library::library_root_of;
 
 /// The folder's name, in the user folder.
@@ -200,6 +201,20 @@ impl ProjectFiles {
     /// does), for an `@R@` file that is missing or that a link puts outside the content folder, and for our own
     /// `@R@Built-in/…` content ([`built_in`]), which is no file.
     pub fn resolve(&self, path: &ContentPath) -> Option<PathBuf> {
+        // FLP samples can be retained in this session when there is no user
+        // folder. Their @L@ shorthand is still serializable; resolve only the
+        // copies explicitly kept there, never an arbitrary relative file.
+        if self.user.is_none()
+            && let ContentPath::Shorthand {
+                root: ContentRoot::User,
+                relative,
+            } = path
+            && let relative = Path::new(relative)
+            && Self::stays_inside(relative)
+            && self.user_copies.exists(relative)
+        {
+            return Some(relative.to_owned());
+        }
         resolve_in(self.user.as_deref(), self.content_dir().as_deref(), path)
     }
 

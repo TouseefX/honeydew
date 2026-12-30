@@ -83,7 +83,7 @@ pub fn events(tracks: &[Track]) -> Vec<Event> {
     let hidden = Track::default();
     let all: Vec<&Track> = tracks.iter().chain([&hidden]).collect();
     let last = all.len() - 1;
-    let mut ev = vec![Event::new(MX_COUNT, Value::U16(all.len() as u16))];
+    let mut ev = vec![Event::new_byte(MX_COUNT, Value::U16(all.len() as u16))];
     for (n, t) in all.iter().enumerate() {
         ev.extend(track_block(t, n as u16, n == last));
     }
@@ -93,16 +93,16 @@ pub fn events(tracks: &[Track]) -> Vec<Event> {
     }
     // The last track's records sit at track 501.
     recs.extend(track_records(MX_SPECIAL_TRACK, &hidden));
-    ev.push(Event::new(MX_PARAMS, Value::var(recs)));
+    ev.push(Event::new_byte(MX_PARAMS, Value::var(recs)));
     ev
 }
 
 /// One track's block: its name, flags, the ten slots, its routing (the master; the master and the last track
 /// nowhere) and the trailing events every untouched track has.
 fn track_block(t: &Track, index: u16, last: bool) -> Vec<Event> {
-    let mut ev = vec![Event::new(MX_COLOR_FLAG, Value::U8(0))];
+    let mut ev = vec![Event::new_byte(MX_COLOR_FLAG, Value::U8(0))];
     if let Some(name) = t.name.as_ref().filter(|n| !n.is_empty()) {
-        ev.push(Event::new(MX_NAME, Value::var(utf16(name))));
+        ev.push(Event::new_byte(MX_NAME, Value::var(utf16(name))));
     }
     let mut flags = [0u8; 12];
     flags[4] = if index == 0 || last {
@@ -110,7 +110,7 @@ fn track_block(t: &Track, index: u16, last: bool) -> Vec<Event> {
     } else {
         MX_FLAGS_INSERT
     };
-    ev.push(Event::new(MX_FLAGS, Value::var(flags.to_vec())));
+    ev.push(Event::new_byte(MX_FLAGS, Value::var(flags.to_vec())));
     let at = if last && index > 0 {
         MX_SPECIAL_TRACK
     } else {
@@ -120,15 +120,15 @@ fn track_block(t: &Track, index: u16, last: bool) -> Vec<Event> {
         if let Some(slot) = t.slots.get(k) {
             ev.extend(slot_events(slot, at, k as u8));
         }
-        ev.push(Event::new(MX_SLOT, Value::U16(k as u16)));
+        ev.push(Event::new_byte(MX_SLOT, Value::U16(k as u16)));
     }
     let routes = if index == 0 || last { vec![0] } else { vec![1] };
-    ev.push(Event::new(MX_ROUTES, Value::var(routes)));
-    ev.push(Event::new(165, Value::U32(3)));
-    ev.push(Event::new(166, Value::U32(1)));
-    ev.push(Event::new(49, Value::U8(0)));
-    ev.push(Event::new(154, Value::U32(u32::MAX)));
-    ev.push(Event::new(
+    ev.push(Event::new_byte(MX_ROUTES, Value::var(routes)));
+    ev.push(Event::new_byte(165, Value::U32(3)));
+    ev.push(Event::new_byte(166, Value::U32(1)));
+    ev.push(Event::new_byte(49, Value::U8(0)));
+    ev.push(Event::new_byte(154, Value::U32(u32::MAX)));
+    ev.push(Event::new_byte(
         147,
         Value::U32(if index == 0 { 0 } else { u32::MAX }),
     ));
@@ -144,14 +144,14 @@ fn slot_events(slot: &Slot, track: u16, k: u8) -> Vec<Event> {
     rec[8] = 2;
     rec[16..20].copy_from_slice(&0x140u32.to_le_bytes());
     let mut ev = vec![
-        Event::new(PLUGIN_NAME, Value::var(utf16(&slot.plugin))),
-        Event::new(PLUGIN_REC, Value::var(rec)),
-        Event::new(PLUGIN_ICON, Value::U32(0)),
-        Event::new(COLOR, Value::U32(SLOT_COLOR)),
-        Event::new(COLOR_FLAG, Value::U8(0)),
+        Event::new_byte(PLUGIN_NAME, Value::var(utf16(&slot.plugin))),
+        Event::new_byte(PLUGIN_REC, Value::var(rec)),
+        Event::new_byte(PLUGIN_ICON, Value::U32(0)),
+        Event::new_byte(COLOR, Value::U32(SLOT_COLOR)),
+        Event::new_byte(COLOR_FLAG, Value::U8(0)),
     ];
     if !slot.state.is_empty() {
-        ev.push(Event::new(PLUGIN_STATE, Value::var(slot.state.clone())));
+        ev.push(Event::new_byte(PLUGIN_STATE, Value::var(slot.state.clone())));
     }
     ev
 }

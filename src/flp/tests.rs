@@ -1,4 +1,4 @@
-use super::import::{SampleRef, import, level_of};
+use super::import::{SampleRef, import, items, level_of, playlist_width};
 use super::*;
 use crate::content::factory;
 use crate::song::{ChannelKind, DrumKit, Event as SongEvent, LaneKind, Song, SynthKind, TimeSig};
@@ -26,7 +26,7 @@ pub(crate) fn flp(ppq: u16, events: Vec<Event>) -> Vec<u8> {
     file.to_bytes().unwrap()
 }
 
-pub(crate) fn ev(id: u8, value: Value) -> Event {
+pub(crate) fn ev(id: u32, value: Value) -> Event {
     Event::new(id, value)
 }
 
@@ -49,14 +49,31 @@ pub(crate) fn note(pos: u32, channel: u16, len: u32, key: u16, velocity: u8) -> 
     r
 }
 
-/// A 32-byte playlist record (FL 20 and before): pattern `number` at `pos` for `len`, its window as f32 (-1 none).
-fn old_item(pos: u32, number: u16, len: u32, window: (f32, f32)) -> Vec<u8> {
+/// A 32-byte playlist record (FL 20 and before): pattern `number` at `pos` for `len`,
+/// with its source window as signed ticks (`u32::MAX` means unset).
+fn old_item(pos: u32, number: u16, len: u32, window: (u32, u32)) -> Vec<u8> {
     let mut r = vec![0u8; 32];
     r[0..4].copy_from_slice(&pos.to_le_bytes());
     r[4..6].copy_from_slice(&0x5000u16.to_le_bytes());
     r[6..8].copy_from_slice(&(0x5000 + number).to_le_bytes());
     r[8..12].copy_from_slice(&len.to_le_bytes());
     r[12..14].copy_from_slice(&198u16.to_le_bytes());
+    r[16..20].copy_from_slice(&[0x78, 0x00, 0x40, 0x00]);
+    r[20..24].copy_from_slice(&[0x40, 0x64, 0x80, 0x80]);
+    r[24..28].copy_from_slice(&window.0.to_le_bytes());
+    r[28..32].copy_from_slice(&window.1.to_le_bytes());
+    r
+}
+
+/// A playlist record with the common marker and raw source-window words.
+fn playlist_item(size: usize, item: u16, len: u32, window: (u32, u32)) -> Vec<u8> {
+    let mut r = vec![0u8; size];
+    r[4..6].copy_from_slice(&0x5000u16.to_le_bytes());
+    r[6..8].copy_from_slice(&item.to_le_bytes());
+    r[8..12].copy_from_slice(&len.to_le_bytes());
+    r[12..14].copy_from_slice(&499u16.to_le_bytes());
+    r[16..20].copy_from_slice(&[0x78, 0x00, 0x40, 0x00]);
+    r[20..24].copy_from_slice(&[0x40, 0x64, 0x80, 0x80]);
     r[24..28].copy_from_slice(&window.0.to_le_bytes());
     r[28..32].copy_from_slice(&window.1.to_le_bytes());
     r
@@ -92,7 +109,7 @@ fn notes(song: &Song, channel: usize) -> Vec<Vec<(u32, u8, f64, u8)>> {
 #[test]
 fn an_fl_12_project_maps_its_tempo_channels_patterns_playlist_and_effects() {
     // FL 12's encodings: the coarse + fine tempo, the old name event, the level words and the insert byte, UTF-16
-    // text, 32-byte playlist records with f32 windows, a mixer whose inserts end at 147.
+    // text, 32-byte playlist records with tick windows, a mixer whose inserts end at 147.
     let bytes = flp(
         96,
         vec![
@@ -132,8 +149,8 @@ fn an_fl_12_project_maps_its_tempo_channels_patterns_playlist_and_effects() {
                 id::PLAYLIST,
                 Value::var(
                     [
-                        old_item(0, 1, 288, (-1.0, -1.0)),
-                        old_item(288, 1, 144, (48.0, 192.0)),
+                        old_item(0, 1, 288, (u32::MAX, u32::MAX)),
+                        old_item(288, 1, 144, (48, 192)),
                     ]
                     .concat(),
                 ),
@@ -335,4 +352,149 @@ fn an_exported_song_passes_the_alignment_checks_and_reads_back() {
     let paths: Vec<_> = back.samples.iter().map(|s| s.path.as_str()).collect();
     assert_eq!(paths, ["Beat Kick.wav", "Beat Snare.wav", "Silent.wav"]);
     assert_eq!(back.song.channels[4].lanes[0].kind, LaneKind::Notes);
+}
+
+#[test]
+fn playlist_width_uses_version_and_marker_and_windows_use_source_type() {
+    let records = [
+        playlist_item(80, 0x5001, 384, (1, 384)),
+        playlist_item(
+            80,
+            0,
+            384,
+            ((0.25f32).to_bits(), (-1.0f32).to_bits()),
+        ),
+        playlist_item(80, 0x5001, 384, (u32::MAX, u32::MAX)),
+        playlist_item(
+            80,
+            0x5001,
+            384,
+            ((-1.0f32).to_bits(), (-1.0f32).to_bits()),
+        ),
+    ];
+    let data = records.concat();
+    let parsed = items(&data, "25.2.5", Some(7)).unwrap();
+    assert_eq!(parsed.len(), 4);
+    assert_eq!(parsed[0].window, Some((1.0, 384.0)));
+    assert_eq!(parsed[1].window, None, "an unset end hides the whole window");
+    assert_eq!(parsed[2].window, None);
+    assert_eq!(parsed[3].window, None, "legacy float -1 is also unset");
+
+    // Without a version, the all-record marker still selects 80 rather than
+    // the coincidental 32-byte divisibility of this 320-byte payload.
+    assert_eq!(items(&data, "", None).unwrap().len(), 4);
+}
+
+#[test]
+fn playlist_layout_metadata_is_authoritative() {
+    assert_eq!(playlist_width("20.8.4", None), Some(32));
+    assert_eq!(playlist_width("21.0.0", Some(0)), Some(60));
+    assert_eq!(playlist_width("25.2.5", Some(7)), Some(80));
+    assert_eq!(playlist_width("26.1.7", Some(15)), Some(88));
+
+    let data = [
+        playlist_item(80, 0x5001, 384, (0, 384)),
+        playlist_item(80, 0x5001, 384, (0, 384)),
+    ]
+    .concat();
+    assert!(items(&data, "25.2.5", Some(7)).is_some());
+    // The same bytes are not silently reinterpreted as 60-byte records when
+    // the version or flags select a different layout.
+    assert!(items(&data, "21.0.0", Some(0)).is_none());
+    assert!(items(&data, "26.1.7", Some(15)).is_none());
+
+    let mut damaged = data;
+    damaged[16] = 0;
+    assert!(items(&damaged, "25.2.5", Some(7)).is_none());
+}
+
+#[test]
+fn channel_and_pattern_windows_do_not_share_a_float_threshold() {
+    let data = [
+        playlist_item(80, 0x5001, 384, (1, 2)),
+        playlist_item(
+            80,
+            0,
+            384,
+            ((0.25f32).to_bits(), (0.5f32).to_bits()),
+        ),
+    ]
+    .concat();
+    let parsed = items(&data, "25.2.5", Some(7)).unwrap();
+    assert_eq!(parsed[0].window, Some((1.0, 2.0)));
+    assert_eq!(parsed[1].window, Some((0.25, 0.5)));
+}
+
+#[test]
+fn extended_event_ids_use_the_native_escape_and_round_trip() {
+    let text = "FL Studio 25.2.5.5055.5055\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(text.len(), 54);
+    let mut bytes = vec![0xAC, 0x01, 0x01, 0x00, 0xC0, 0x36];
+    bytes.extend_from_slice(&text);
+    bytes.extend_from_slice(&[0x25, 0x02]);
+
+    let events = event::EventReader::new(&bytes, 0)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].id, 0xC000_0101);
+    assert_eq!(events[0].data(), Some(text.as_slice()));
+    assert_eq!(events[0].encoded_len(), 60);
+    assert_eq!(events[1].id, 37);
+    assert_eq!(events[1].value, Value::U8(2));
+
+    let mut encoded = Vec::new();
+    for event in &events {
+        event.encode_into(&mut encoded);
+    }
+    assert_eq!(encoded, bytes);
+}
+
+#[test]
+fn extended_event_ids_support_empty_and_one_byte_payloads() {
+    let bytes = [
+        0xAC, 0x00, 0x00, 0x00, 0x10, // 0x10000000: no payload
+        0x25, 0x02, // the next event must not be consumed
+        0xAC, 0x00, 0x01, 0x00, 0x00, 0x7F, // 0x100: one payload byte
+    ];
+    let events = event::EventReader::new(&bytes, 0)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].id, 0x1000_0000);
+    assert_eq!(events[0].value, Value::Empty);
+    assert_eq!(events[0].encoded_len(), 5);
+    assert_eq!(events[1].id, 37);
+    assert_eq!(events[2].id, 0x100);
+    assert_eq!(events[2].value, Value::U8(0x7F));
+
+    let mut encoded = Vec::new();
+    for event in &events {
+        event.encode_into(&mut encoded);
+    }
+    assert_eq!(encoded, bytes);
+}
+
+#[test]
+fn malformed_extended_event_ids_are_reported() {
+    let truncated = event::EventReader::new(&[0xAC, 0x01, 0x01], 0)
+        .next()
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(truncated, error::ReadError::EventOverrun { id: 0xAC, .. }));
+
+    let invalid = event::EventReader::new(&[0xAC, 0x9C, 0, 0, 0], 0)
+        .next()
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(invalid, error::ReadError::InvalidEventId { id: 156, .. }));
 }
