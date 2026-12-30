@@ -403,8 +403,11 @@ fn playlist_layout_metadata_is_authoritative() {
     assert!(items(&data, "21.0.0", Some(0)).is_none());
     assert!(items(&data, "26.1.7", Some(15)).is_none());
 
-    let mut damaged = data;
+    let mut damaged = data.clone();
     damaged[16] = 0;
+    assert!(items(&damaged, "25.2.5", Some(7)).is_none());
+    let mut damaged = data;
+    damaged[18] = 0;
     assert!(items(&damaged, "25.2.5", Some(7)).is_none());
 }
 
@@ -485,8 +488,43 @@ fn extended_event_ids_support_empty_and_one_byte_payloads() {
 }
 
 #[test]
+fn extended_fixed_width_payloads_round_trip_through_the_container() {
+    let events = vec![
+        Event::new(0x4000_0000, Value::U16(0x1234)),
+        Event::new(0x8000_0000, Value::U32(0x1234_5678)),
+        Event::new(0x100, Value::U8(0x7F)),
+        Event::new(0x1000_0000, Value::Empty),
+    ];
+    let file = FlpFile {
+        chunks: vec![
+            Chunk {
+                tag: Tag::HEADER,
+                body: ChunkBody::Header(Header { raw: vec![0; 6] }),
+            },
+            Chunk {
+                tag: Tag::DATA,
+                body: ChunkBody::Events(events.clone()),
+            },
+        ],
+        trailing: Vec::new(),
+    };
+    let bytes = file.to_bytes().unwrap();
+    let decoded = FlpFile::parse(&bytes).unwrap();
+    assert_eq!(decoded.events().collect::<Vec<_>>(), events.iter().collect::<Vec<_>>());
+    assert_eq!(decoded.to_bytes().unwrap(), bytes);
+}
+
+#[test]
 fn malformed_extended_event_ids_are_reported() {
     let truncated = event::EventReader::new(&[0xAC, 0x01, 0x01], 0)
+        .next()
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(truncated, error::ReadError::EventOverrun { id: 0xAC, .. }));
+
+    // Three bytes after the escape must not be hidden by reading two legacy
+    // events instead of reporting the truncated extended ID.
+    let truncated = event::EventReader::new(&[0xAC, 0x01, 0x01, 0x01], 0)
         .next()
         .unwrap()
         .unwrap_err();
@@ -497,4 +535,61 @@ fn malformed_extended_event_ids_are_reported() {
         .unwrap()
         .unwrap_err();
     assert!(matches!(invalid, error::ReadError::InvalidEventId { id: 156, .. }));
+}
+
+#[test]
+fn real_fl_fixtures_round_trip_and_import() {
+    // These are real FL Studio files, not synthetic fixtures. A byte-identical
+    // container round trip is useful regression coverage, but is not a native
+    // FL Studio load test (see tests/fixtures/flp/README.md).
+    let old = include_bytes!("../../tests/fixtures/flp/FL-20.8.4.flp").as_slice();
+    let modern = include_bytes!("../../tests/fixtures/flp/FL-25.2.5-features.flp").as_slice();
+    let playlist = |file: &FlpFile| {
+        let version = String::from_utf8(
+            file.events()
+                .find(|event| event.id == 199)
+                .unwrap()
+                .data()
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        let version = version.trim_end_matches('\0');
+        let flags = file
+            .events()
+            .find(|event| event.id == id::PLAYLIST_FIX)
+            .and_then(|event| event.int_value());
+        let data = file
+            .events()
+            .find(|event| {
+                event.id == id::PLAYLIST && event.data().is_some_and(|data| !data.is_empty())
+            })
+            .unwrap()
+            .data()
+            .unwrap();
+        items(data, version, flags).unwrap()
+    };
+
+    for bytes in [old, modern] {
+        let file = FlpFile::parse(bytes).unwrap();
+        assert_eq!(file.to_bytes().unwrap(), bytes);
+        let imported = import(bytes, factory()).unwrap();
+        assert!(!imported.song.channels.is_empty());
+    }
+
+    let old_file = FlpFile::parse(old).unwrap();
+    let old_playlist = playlist(&old_file);
+    assert_eq!(old_playlist.len(), 22);
+    assert_eq!(old_playlist[0].window, None);
+    assert_eq!(old_playlist[3].window, Some((0.0, 1536.0)));
+    assert_eq!(old_playlist[1].window, None);
+
+    let modern_file = FlpFile::parse(modern).unwrap();
+    assert!(modern_file.events().any(|event| event.id == 0xC000_0101));
+    assert!(modern_file.events().any(|event| event.id == id::PLAYLIST_FIX));
+    let modern_playlist = playlist(&modern_file);
+    assert_eq!(modern_playlist.len(), 4);
+    assert_eq!(modern_playlist[0].window, Some((0.0, 384.0)));
+    assert_eq!(modern_playlist[1].window, None);
+    assert!(modern_playlist[3].muted);
 }

@@ -726,7 +726,7 @@ pub(crate) fn items(data: &[u8], version: &str, flags: Option<u32>) -> Option<Ve
         data.len().is_multiple_of(width)
             && data.chunks_exact(width).all(|record| {
                 record[4..6] == [0x00, 0x50]
-                    && record[16..20] == [0x78, 0x00, 0x40, 0x00]
+                    && record[16..19] == [0x78, 0x00, 0x40]
                     && record[20..24] == [0x40, 0x64, 0x80, 0x80]
             })
     };

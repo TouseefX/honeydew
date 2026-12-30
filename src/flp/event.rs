@@ -294,7 +294,18 @@ impl<'a> EventReader<'a> {
         }
         let (modern_events, modern_error) = Self::parse_mode(payload, base, false);
         let (legacy_events, legacy_error) = Self::parse_mode(payload, base, true);
-        let version = version_of(&modern_events).or_else(|| version_of(&legacy_events));
+        // Only an event before the first framing-sensitive event can reliably
+        // identify the format. A version decoded after a misread `0xAC` can be
+        // arbitrary payload bytes, not evidence for either framing.
+        let modern_version = version_before_framing(&modern_events, true);
+        let legacy_version = version_before_framing(&legacy_events, false);
+        let version = match (modern_version, legacy_version) {
+            (Some((modern_at, modern)), Some((legacy_at, legacy))) => {
+                Some(if modern_at <= legacy_at { modern } else { legacy })
+            }
+            (Some((_, version)), None) | (None, Some((_, version))) => Some(version),
+            (None, None) => None,
+        };
         let literal_172 = match version {
             // Extended IDs are a FL 25.2.3+ format. Do not hide a malformed
             // modern stream by accepting its legacy reading.
@@ -307,10 +318,23 @@ impl<'a> EventReader<'a> {
                     // event 172. A failure later in the stream must not make
                     // damage disappear.
                     let at_boundary = legacy_events.iter().any(|(offset, event)| {
-                        event.id == EXTENDED_ID
-                            && (modern_events.iter().any(|(modern_offset, modern_event)| {
+                        if event.id != EXTENDED_ID {
+                            return false;
+                        }
+                        let consumed_as_extended = modern_events.iter().any(
+                            |(modern_offset, modern_event)| {
                                 *modern_offset == *offset && modern_event.id > 255
-                            }) || error.offset() == *offset)
+                            },
+                        );
+                        // A literal event 172 at the end needs only its value
+                        // byte. If more bytes follow, a modern header overrun
+                        // is damage, not evidence for a legacy reading.
+                        let literal_at_end = error.offset() == *offset
+                            && offset
+                                .checked_sub(base)
+                                .and_then(|start| payload.len().checked_sub(start))
+                                == Some(2);
+                        consumed_as_extended || literal_at_end
                     });
                     !matches!(error, ReadError::InvalidEventId { .. })
                         && legacy_error.is_none()
@@ -423,13 +447,11 @@ impl<'a> EventReader<'a> {
 
 /// The FL release in a version event, with omitted minor and patch components
 /// treated as zero. The event's payload is ASCII, not the UTF-16 project text.
-fn version_of(events: &[(usize, Event)]) -> Option<(u32, u32, u32)> {
-    let data = events
-        .iter()
-        .find(|(_, event)| event.id == 199)?
-        .1
-        .data()?;
-    let text = std::str::from_utf8(data).ok()?;
+fn version_of_event(event: &Event) -> Option<(u32, u32, u32)> {
+    if event.id != 199 {
+        return None;
+    }
+    let text = std::str::from_utf8(event.data()?).ok()?;
     let text = text.trim_end_matches('\0').trim();
     let mut parts = text.split('.');
     let major = parts.next()?.trim().parse().ok()?;
@@ -442,6 +464,28 @@ fn version_of(events: &[(usize, Event)]) -> Option<(u32, u32, u32)> {
         .and_then(|part| part.trim().parse().ok())
         .unwrap_or(0);
     Some((major, minor, patch))
+}
+
+/// A version event is trustworthy only before the first event whose framing
+/// differs between the modern and legacy readings. In particular, a `0xAC`
+/// byte inside a variable-length payload is not a framing boundary.
+fn version_before_framing(
+    events: &[(usize, Event)],
+    modern: bool,
+) -> Option<(usize, (u32, u32, u32))> {
+    let framing = events.iter().position(|(_, event)| {
+        if modern {
+            event.id > 255
+        } else {
+            event.id == EXTENDED_ID
+        }
+    });
+    events.iter().enumerate().find_map(|(index, (offset, event))| {
+        if framing.is_some_and(|framing| framing <= index) {
+            return None;
+        }
+        version_of_event(event).map(|version| (*offset, version))
+    })
 }
 
 impl Iterator for EventReader<'_> {
