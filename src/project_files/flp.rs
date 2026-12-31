@@ -9,9 +9,10 @@
 //! named, and loads into its channel (a DW Sampler playing the file, its root key at FL's).
 //!
 //! **A missing sample** keeps its channel, notes, volume and pan, and plays the closest sound of ours, guessed from
-//! the channel's and the sample's names. One summary lists every stand-in, replaced plugin and dropped effect, with
-//! `Locate samples…` when samples are missing: the user picks a folder, and each missing sample found there by name
-//! loads into its channel (a drum stand-in becomes a one-pad kit of it).
+//! the channel's and the sample's names. Disabled channels stay muted instead of being replaced. One summary lists
+//! every stand-in, preserved unavailable plugin and dropped effect, with `Locate samples…` when samples are missing:
+//! the user picks a folder, and each missing sample found there by name loads into its channel (a drum stand-in becomes
+//! a one-pad kit of it).
 
 use std::path::{Path, PathBuf};
 
@@ -54,8 +55,8 @@ pub(super) struct Missing {
 
 impl ProjectFiles {
     /// Opens the FLP `bytes` of `path` (from the archive `entries`, which hold its samples) as a new untitled song
-    /// titled after the file: its samples found and kept, a stand-in for each one that is missing, and the summary of
-    /// what was replaced.
+    /// titled after the file: its samples found and kept, a stand-in for each missing one that is not disabled, and
+    /// the summary of missing or replaced data.
     pub(super) fn open_flp(
         &mut self,
         path: &Path,
@@ -182,10 +183,14 @@ impl ProjectFiles {
 
     /// A stand-in for the missing `sample` ([`gm::stand_in`]), remembered for `Locate samples…`; its summary line.
     fn stand_in(&mut self, song: &mut Song, sample: &SampleRef, dir: Option<PathBuf>) -> String {
-        let channel = &song.channels[sample.channel];
-        let (id, name) = (channel.id, channel.name.clone());
+        let (id, name, muted) = {
+            let channel = &song.channels[sample.channel];
+            (channel.id, channel.name.clone(), channel.params.0[2] > 0.5)
+        };
         let loaded = match sample.audio {
             true => "its audio clips stay silent".to_owned(),
+            // A disabled FLP channel remains muted and locatable, but is not replaced with another instrument.
+            false if muted => "channel stays muted; no replacement".to_owned(),
             false => {
                 let names = [name.as_str(), &file_stem(&sample.path)];
                 format!(
@@ -579,11 +584,25 @@ mod tests {
             song.channels[2].kind,
             ChannelKind::Synth(SynthKind::DwSampler)
         );
-        // The kick, whose FL path cannot resolve, plays our kit's; Serum, our closest instrument.
+        // The kick, whose FL path cannot resolve, plays our kit's. Serum's saved plugin state is kept even though
+        // that plugin is not installed, rather than being replaced by a built-in instrument.
         assert_eq!(song.channels[1].kind, ChannelKind::Drums);
         assert_eq!(
             song.channels[3].kind,
-            ChannelKind::Synth(SynthKind::MiniSynth)
+            ChannelKind::Synth(SynthKind::DwSampler)
+        );
+        assert_eq!(song.channels[3].rack.modules.len(), 1);
+        assert_eq!(
+            song.channels[3].rack.modules[0].type_id,
+            crate::song::plugin::PLUGIN_INSTRUMENT
+        );
+        assert_eq!(
+            song.channels[3].rack.modules[0]
+                .file
+                .plugin
+                .as_deref()
+                .map(|p| p.name.as_str()),
+            Some("Serum")
         );
         let Some(Overlay::Message {
             tag,
@@ -603,7 +622,7 @@ mod tests {
             [
                 crate::project_files::STAND_INS,
                 r"Kick: missing sample ...\Kicks\FPC_Kick_01.wav, plays Relay Kit Kick",
-                "Serum: Serum replaced by Neon Ribbon",
+                "Serum: saved plugin state kept; the plugin is not installed",
                 "Serum: Fruity Limiter as Lemon Limiter at its default settings",
                 "Serum: Gross Beat dropped",
             ]
@@ -644,6 +663,39 @@ mod tests {
         };
         assert_eq!(reader(&files)(&shorthand).unwrap(), wav);
         assert!(files.user_file_exists(Path::new("Unzipped songs/Beat/vox.wav")));
+    }
+
+    #[test]
+    fn a_disabled_missing_sample_is_kept_muted_and_not_replaced() {
+        let project = flp(
+            96,
+            vec![
+                ev(id::VERSION, Value::var(b"24.2.2.4597\0".to_vec())),
+                ev(id::CH_NEW, Value::U16(0)),
+                ev(id::CH_TYPE, Value::U8(0)),
+                ev(id::DISPLAY_NAME, utf16("Disabled")),
+                ev(id::SAMPLE_PATH, utf16("missing.wav")),
+                ev(id::CH_ENABLED, Value::U8(0)),
+            ],
+        );
+        let zip = crate::zip::write(&[("Beat.flp".into(), project)]).unwrap();
+        let mut files =
+            ProjectFiles::with_provider(Box::new(MemFiles::with_file("Beat.zip", &zip)));
+        files.open();
+        let song = files.poll(&mut Song::default()).expect("the project opens");
+        let channel = &song.channels[1];
+        assert_eq!(channel.params.0[2], 1.0);
+        assert_eq!(channel.kind, ChannelKind::Synth(SynthKind::DwSampler));
+        assert_eq!(channel.rack.modules.len(), 1);
+        assert_eq!(channel.rack.modules[0].type_id, SynthKind::DwSampler.type_id());
+        assert_eq!(files.missing_names(), ["missing.wav"]);
+        let Some(Overlay::Message { lines, .. }) = files.take_overlay() else {
+            panic!("one summary");
+        };
+        assert!(lines.iter().any(|line| line.contains("channel stays muted; no replacement")));
+        assert!(!lines
+            .iter()
+            .any(|line| line.contains("replaced by") || line.contains("plays ")));
     }
 
     #[test]

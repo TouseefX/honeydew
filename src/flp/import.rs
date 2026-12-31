@@ -13,9 +13,10 @@
 //!
 //! **Instruments.** 3x Osc goes through the `.fst` import ([`crate::project_files::import_fst`]); a Sampler's or audio
 //! clip's sample is the caller's to find ([`Imported::samples`]); a Layer channel of Samplers each on keys of its own
-//! (a key split) one channel whose samples are zones ([`SampleRef::zone`]); an empty Sampler with notes, our closest
-//! sound; any other plugin plays the closest sound of ours, guessed from its channel's and plugin's names
-//! ([`gm::stand_in`]), and is named in [`Imported::notices`]. A muted channel stays muted.
+//! (a key split) one channel whose samples are zones ([`SampleRef::zone`]). Wrapped third-party plugins keep their
+//! identity and saved state even when not installed, and a native plugin's referenced sample is reused when available.
+//! An empty Sampler with notes, or an unavailable plugin with no reusable data, plays our closest sound guessed from
+//! its names ([`gm::stand_in`]) and is named in [`Imported::notices`]. Disabled channels stay muted and are not replaced.
 //!
 //! Lossy: plugin states other than 3x Osc's, mixer routing, sends and insert levels, effect settings (a kept effect
 //! starts at its defaults), audio clips' stretching and fades, other layer channels, automation of anything but
@@ -646,7 +647,18 @@ impl FlChannel {
 /// plugin once it runs (`plugins::adopt_params`).
 fn plugin_module(song: &mut Song, index: usize, type_id: u16, plugin: PluginRef) {
     let rack = &mut song.channels[index].rack;
-    let id = rack.add(type_id);
+    // A new FLP channel starts with an empty DW Sampler. An instrument plugin replaces that placeholder;
+    // an effect is appended after the instrument instead.
+    let id = if type_id == PLUGIN_INSTRUMENT {
+        rack.modules.retain(|m| {
+            (crate::song::plugin::is_own(m.type_id) && m.type_id != PLUGIN_INSTRUMENT)
+                || crate::params::module_spec(m.type_id)
+                    .is_some_and(|s| s.role != crate::params::Role::Instrument)
+        });
+        rack.insert(0, type_id)
+    } else {
+        rack.add(type_id)
+    };
     if let Some(module) = rack.get_mut(id) {
         module.file.plugin = Some(Box::new(plugin));
     }
@@ -1032,6 +1044,7 @@ impl Build<'_> {
             };
             let notes = (self.song.channels[i].lanes.iter())
                 .any(|l| l.clips.iter().any(|c| !c.events.is_empty()));
+            let disabled = ch.enabled == Some(false);
             match ch.kind {
                 Some(4) => samples.extend(sample(true)),
                 // A key split: each child's sample on its keys.
@@ -1051,7 +1064,8 @@ impl Build<'_> {
                 Some(0) | None => match sample(false) {
                     Some(sample) => samples.push(sample),
                     // An empty Sampler with notes (a placeholder, or another app's synth) plays our closest sound.
-                    None if notes => {
+                    // A disabled channel stays empty and muted instead of being replaced.
+                    None if notes && !disabled => {
                         let loaded = gm::stand_in(self.song, i, &[&name], factory);
                         notices.push(format!("{name}: empty Sampler, plays {loaded}"));
                     }
@@ -1060,11 +1074,25 @@ impl Build<'_> {
                 _ if ch.plugin.eq_ignore_ascii_case("3x Osc") => {
                     three_osc(self.song, i, ch, &project.version)
                 }
-                // A third-party plugin that is installed here plays itself, from its saved state.
-                _ if (ch.wrapped()).is_some_and(|p| crate::plugins::installed(&p)) => {
+                // Keep the wrapped plugin's identity and state even when it is not installed here. The song format
+                // can save that data back; replacing it would discard the instrument the FLP actually names.
+                _ if ch.wrapped().is_some() => {
                     let plugin = ch.wrapped().expect("checked");
+                    let installed = crate::plugins::installed(&plugin);
                     plugin_module(self.song, i, PLUGIN_INSTRUMENT, plugin);
+                    if !installed {
+                        notices.push(format!(
+                            "{name}: saved plugin state kept; the plugin is not installed"
+                        ));
+                    }
                 }
+                // A native plugin's sample path is reusable even when the plugin itself is unavailable. Let the
+                // project loader find and decode it; only a missing sample reaches the stand-in fallback below.
+                _ if ch.sample.is_some() => {
+                    samples.push(sample(false).expect("sample path checked"));
+                }
+                // Do not replace a disabled channel just because its instrument cannot be loaded.
+                _ if disabled => {}
                 _ => {
                     let plugin = ch.plugin_name().unwrap_or_default();
                     let loaded = gm::stand_in(self.song, i, &[&name, &plugin], factory);

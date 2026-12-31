@@ -242,6 +242,68 @@ fn an_fl_12_project_maps_its_tempo_channels_patterns_playlist_and_effects() {
 }
 
 #[test]
+fn flp_import_reuses_samples_and_keeps_unavailable_plugin_state() {
+    let plugin = crate::song::plugin::PluginRef {
+        format: "vst3".into(),
+        id: "00112233445566778899AABBCCDDEEFF".into(),
+        name: "Missing Serum".into(),
+        vendor: "Test Vendor".into(),
+        path: "/missing/Serum.vst3".into(),
+        state: std::sync::Arc::from(&b"state"[..]),
+        params: Vec::new(),
+    };
+    let wrapped = super::wrapper::encode(None, &plugin);
+    let bytes = flp(
+        96,
+        vec![
+            ev(id::VERSION, Value::var(b"24.2.2.4597\0".to_vec())),
+            // A native plugin with a referenced sample: the sample is reusable without the plugin.
+            ev(id::CH_NEW, Value::U16(0)),
+            ev(id::CH_TYPE, Value::U8(2)),
+            ev(id::PLUGIN_NAME, utf16("Missing Native")),
+            ev(id::SAMPLE_PATH, utf16("native.wav")),
+            // A wrapped plugin whose saved identity and state must survive even when it is not installed.
+            ev(id::CH_NEW, Value::U16(1)),
+            ev(id::CH_TYPE, Value::U8(2)),
+            ev(id::PLUGIN_NAME, utf16("Fruity Wrapper")),
+            ev(id::PLUGIN_STATE, Value::var(wrapped)),
+            ev(id::DISPLAY_NAME, utf16("Wrapped")),
+            // A disabled native plugin has no reusable data and must not be replaced.
+            ev(id::CH_NEW, Value::U16(2)),
+            ev(id::CH_TYPE, Value::U8(2)),
+            ev(id::PLUGIN_NAME, utf16("Disabled Native")),
+            ev(id::CH_ENABLED, Value::U8(0)),
+        ],
+    );
+    let imported = import(&bytes, factory()).unwrap();
+    assert_eq!(imported.samples.len(), 1);
+    assert_eq!(imported.samples[0].channel, 1);
+    assert_eq!(imported.samples[0].path, "native.wav");
+
+    // The native plugin did not cause an immediate built-in replacement; its sample is left for the project loader.
+    let native = &imported.song.channels[1];
+    assert_eq!(native.rack.modules.len(), 1);
+    assert_eq!(native.rack.modules[0].type_id, SynthKind::DwSampler.type_id());
+    assert!(!imported.notices.iter().any(|n| n.contains("Missing Native")));
+
+    // The wrapped plugin replaces the empty DW placeholder, not the other way around, and keeps its saved state.
+    let wrapped_channel = &imported.song.channels[2];
+    assert_eq!(wrapped_channel.rack.modules.len(), 1);
+    let module = &wrapped_channel.rack.modules[0];
+    assert_eq!(module.type_id, crate::song::plugin::PLUGIN_INSTRUMENT);
+    let saved = module.file.plugin.as_deref().expect("saved plugin");
+    assert_eq!(saved.name, "Missing Serum");
+    assert_eq!(&*saved.state, b"state");
+
+    // Disabled does not mean substituted: it stays muted with its empty sampler placeholder.
+    let disabled = &imported.song.channels[3];
+    assert_eq!(disabled.params.0[2], 1.0);
+    assert_eq!(disabled.rack.modules.len(), 1);
+    assert_eq!(disabled.rack.modules[0].type_id, SynthKind::DwSampler.type_id());
+    assert!(!imported.notices.iter().any(|n| n.contains("replaced by")));
+}
+
+#[test]
 fn an_exported_song_passes_the_alignment_checks_and_reads_back() {
     let mut song = Song {
         tempo_bpm: 128.0,
@@ -352,6 +414,16 @@ fn an_exported_song_passes_the_alignment_checks_and_reads_back() {
     let paths: Vec<_> = back.samples.iter().map(|s| s.path.as_str()).collect();
     assert_eq!(paths, ["Beat Kick.wav", "Beat Snare.wav", "Silent.wav"]);
     assert_eq!(back.song.channels[4].lanes[0].kind, LaneKind::Notes);
+}
+
+#[test]
+fn flp_export_preserves_channel_mute() {
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::ThreeXOsc));
+    song.channels[1].params.0[2] = 1.0;
+    let out = export::export(&song, &crate::sample_cache::SampleCache::default(), &[]);
+    let back = import(&out.flp, factory()).unwrap();
+    assert_eq!(back.song.channels[1].params.0[2], 1.0);
 }
 
 #[test]
