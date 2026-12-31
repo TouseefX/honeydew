@@ -283,8 +283,16 @@ fn flp_import_reuses_samples_and_keeps_unavailable_plugin_state() {
     // The native plugin did not cause an immediate built-in replacement; its sample is left for the project loader.
     let native = &imported.song.channels[1];
     assert_eq!(native.rack.modules.len(), 1);
-    assert_eq!(native.rack.modules[0].type_id, SynthKind::DwSampler.type_id());
-    assert!(!imported.notices.iter().any(|n| n.contains("Missing Native")));
+    assert_eq!(
+        native.rack.modules[0].type_id,
+        SynthKind::DwSampler.type_id()
+    );
+    assert!(
+        !imported
+            .notices
+            .iter()
+            .any(|n| n.contains("Missing Native"))
+    );
 
     // The wrapped plugin replaces the empty DW placeholder, not the other way around, and keeps its saved state.
     let wrapped_channel = &imported.song.channels[2];
