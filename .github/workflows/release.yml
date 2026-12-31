@@ -4,11 +4,12 @@ on:
   push:
     tags: ["v*"]
   # Builds an existing tag's source with this workflow and replaces its release's downloads.
+  # With no tag input, builds the current ref without publishing a release.
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to rebuild
-        required: true
+        description: Optional existing release tag to rebuild; defaults to the current ref
+        required: false
         type: string
 
 permissions:
@@ -16,7 +17,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ inputs.tag || github.ref_name }}
+  # Tagged runs use their tag. Untagged builds use the commit SHA as a
+  # slash-free artifact name; release uploads are guarded below.
+  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || github.sha) }}
   TRUNK_VERSION: v0.21.14
   BINARYEN_VERSION: version_133
   # The Alpine builds' image, pinned by its multi-arch digest.
@@ -75,6 +78,7 @@ jobs:
         shell: bash
         run: bash tools/package-desktop.sh "honeydew-${TAG}-${{ matrix.name }}" target/${{ matrix.target }}/release
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-*.*z*
@@ -122,7 +126,10 @@ jobs:
           ARCH=$arch VERSION="${TAG#v}" "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run \
             --runtime-file "$RUNNER_TEMP/runtime" AppDir "$dir.AppImage"
       - uses: softprops/action-gh-release@v2
-        if: contains(matrix.target, 'linux')
+        if: >-
+          contains(matrix.target, 'linux') &&
+          (github.ref_type == 'tag' ||
+            (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-*.AppImage
@@ -146,6 +153,7 @@ jobs:
       - name: Package
         run: bash tools/package-desktop.sh "honeydew-${TAG}-${{ matrix.name }}" target/release
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-*.*z*
@@ -164,6 +172,7 @@ jobs:
           command -v zip >/dev/null || { sudo apt-get update && sudo apt-get install -y zip; }
           zip -dq "honeydew-${TAG}-sounds.zip" '*.gz'
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-sounds.zip
@@ -175,6 +184,7 @@ jobs:
       # release the apps' update check reads. Only what is missing is uploaded before it is published: a run cut short
       # is finished by the next.
       - name: Sound library release
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -214,6 +224,7 @@ jobs:
           echo "WASM_OPT=$RUNNER_TEMP/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" >> "$GITHUB_ENV"
       - run: tools/web-dist.sh --zip
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: target/honeydew-web-*.zip
@@ -274,6 +285,7 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/honeydew-release.jks"
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: |
@@ -297,6 +309,7 @@ jobs:
           key: ios
       - run: tools/ios-dist.sh
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: target/honeydew-ios-*.ipa
