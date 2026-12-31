@@ -256,6 +256,9 @@ impl ProjectFiles {
 
     /// Whether the user file `path` exists: on disk on the desktop, among this session's copies on the web.
     pub fn user_file_exists(&self, path: &Path) -> bool {
+        if self.user.is_none() && self.user_copies.exists(path) {
+            return true;
+        }
         match self.copies {
             true => self.user_copies.exists(path),
             false => path.exists(),

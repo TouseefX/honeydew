@@ -6,16 +6,18 @@
 //! keeps what came before the damage. The encodings that changed across versions are each read both ways: the tempo
 //! (156, else 66 + 93 / 1000), the channel levels (219, else the words 72/73, else the bytes 2/3), the mixer insert
 //! (104, else 22), the names (203, else 192; UTF-16 from FL 12, 8-bit before), the playlist records (32 bytes up to
-//! FL 20, 60 from 21, 80 from 24.2, 88 from 26) and pattern clip offsets (f32 before 24.2, u32 ticks after), and the
-//! timing at any PPQ. Built for FL 9 to FL 2025/2026; checked on real files of Lemon Studio's writer (its FL 26
+//! FL 20, 60 from 21, 80 from 24.2, 88 from 26), pattern clip offsets as signed ticks (with legacy float -1 unset),
+//! channel clip offsets as floats, and the timing at any PPQ. Built for FL 9 to FL 2025/2026; checked on real files of Lemon Studio's writer (its FL 26
 //! layout) and on synthetic FL 12-era files ([`super::tests`]). A file older than FL 9 (or with no version) imports
 //! what reads, with a notice.
 //!
 //! **Instruments.** 3x Osc goes through the `.fst` import ([`crate::project_files::import_fst`]); a Sampler's or audio
 //! clip's sample is the caller's to find ([`Imported::samples`]); a Layer channel of Samplers each on keys of its own
-//! (a key split) one channel whose samples are zones ([`SampleRef::zone`]); an empty Sampler with notes, our closest
-//! sound; any other plugin plays the closest sound of ours, guessed from its channel's and plugin's names
-//! ([`gm::stand_in`]), and is named in [`Imported::notices`]. A muted channel stays muted.
+//! (a key split) one channel whose samples are zones ([`SampleRef::zone`]). Wrapped third-party plugins keep their
+//! identity and saved state even when not installed, and a native plugin's referenced sample is reused when available.
+//! An empty Sampler with notes, or an unavailable plugin with no reusable data, plays our closest sound guessed from
+//! its names ([`gm::stand_in`]) and is named in [`Imported::notices`]. Disabled channels keep their Mute value through
+//! either path.
 //!
 //! Lossy: plugin states other than 3x Osc's, mixer routing, sends and insert levels, effect settings (a kept effect
 //! starts at its defaults), audio clips' stretching and fades, other layer channels, automation of anything but
@@ -163,9 +165,51 @@ fn read_file(bytes: &[u8]) -> Result<File, String> {
     })
 }
 
+/// The FL release of "a.b.c…", with omitted components treated as zero.
+fn release(version: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = version.split('.');
+    let major: u32 = parts.next()?.trim().parse().ok()?;
+    let minor: u32 = parts
+        .next()
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or(0);
+    let patch: u32 = parts
+        .next()
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
+
 /// The FL major version of "a.b.c…", `None` without one.
 fn major(version: &str) -> Option<u32> {
     version.split('.').next()?.trim().parse().ok()
+}
+
+/// The playlist record width written by this FL release. Event 169's flags
+/// distinguish the modern layouts when a file's version is stale or ambiguous.
+pub(crate) fn playlist_width(version: &str, flags: Option<u32>) -> Option<usize> {
+    let release = release(version);
+    // FL 20 and earlier have no event-169 layout flags; their records are 32 bytes.
+    if release.is_some_and(|release| release < (20, 99, 1)) {
+        return Some(32);
+    }
+    if let Some(flags) = flags {
+        if flags & 0x2 == 0 {
+            return Some(60);
+        }
+        if flags & 0x8 == 0 {
+            return Some(80);
+        }
+        return Some(88);
+    }
+    let release = release?;
+    Some(if release < (24, 2, 0) {
+        60
+    } else if release.0 < 26 {
+        80
+    } else {
+        88
+    })
 }
 
 /// A text event: UTF-16LE from FL 12 on, 8-bit before, whichever the bytes are when the version does not tell; one
@@ -238,16 +282,17 @@ struct Pattern {
     length: Option<u32>,
 }
 
-/// One playlist clip.
+/// One playlist clip. Crate-visible for the focused decoder tests.
 #[derive(Clone, Copy)]
-struct Item {
-    pos: u32,
-    len: u32,
+pub(crate) struct Item {
+    pub(crate) pos: u32,
+    pub(crate) len: u32,
     /// `Ok(pattern)` or `Err(channel)` (an audio or automation clip).
-    source: Result<u16, u16>,
-    /// The window into its source: pattern ticks, or an automation clip's beats.
-    window: Option<(f64, f64)>,
-    muted: bool,
+    pub(crate) source: Result<u16, u16>,
+    /// The window into its source: pattern ticks, or a channel clip's floating-point
+    /// source window (the caller applies that clip kind's time units).
+    pub(crate) window: Option<(f64, f64)>,
+    pub(crate) muted: bool,
 }
 
 /// An effect in a mixer insert's slot.
@@ -311,6 +356,10 @@ impl Project {
             .map(|d| text(d, Some(false)))
             .unwrap_or_default();
         let utf16 = major(&p.version).map(|m| m >= 12);
+        let playlist_flags = events
+            .iter()
+            .find(|event| event.id == id::PLAYLIST_FIX)
+            .map(int);
         let txt = |e: &Event| e.data().map(|d| text(d, utf16)).unwrap_or_default();
         let (mut coarse, mut fine) = (None, None);
         let mut region = Region::Channels;
@@ -350,7 +399,7 @@ impl Project {
                 id::ARR_CURRENT => p.current_arrangement = Some(int(e) as u16),
                 id::PLAYLIST => {
                     region = region.max_rest();
-                    match items(e.data().unwrap_or_default()) {
+                    match items(e.data().unwrap_or_default(), &p.version, playlist_flags) {
                         Some(items) => p.playlists.push((arrangement, items)),
                         None => p.unread.push("the playlist".into()),
                     }
@@ -595,11 +644,19 @@ impl FlChannel {
     }
 }
 
-/// Adds a module of `type_id` hosting `plugin` to channel `index`'s rack, after what it holds: its params come from the
-/// plugin once it runs (`plugins::adopt_params`).
+/// Adds a module of `type_id` hosting `plugin` to channel `index`'s rack: its params come from the plugin once it
+/// runs (`plugins::adopt_params`). An instrument replaces the channel's generator placeholders and keeps its effects.
 fn plugin_module(song: &mut Song, index: usize, type_id: u16, plugin: PluginRef) {
     let rack = &mut song.channels[index].rack;
-    let id = rack.add(type_id);
+    let id = if type_id == PLUGIN_INSTRUMENT {
+        rack.modules.retain(|m| {
+            crate::params::module_spec(m.type_id)
+                .is_some_and(|s| s.role != crate::params::Role::Instrument)
+        });
+        rack.insert(0, type_id)
+    } else {
+        rack.add(type_id)
+    };
     if let Some(module) = rack.get_mut(id) {
         module.file.plugin = Some(Box::new(plugin));
     }
@@ -672,15 +729,39 @@ fn notes(data: &[u8]) -> Option<Vec<FlNote>> {
     Some(notes.collect())
 }
 
-/// Event 233's records: 88, 80, 60 or 32 bytes, whichever the list is a whole number of with `00 50` at byte 4 of
-/// each; `None` for none.
-fn items(data: &[u8]) -> Option<Vec<Item>> {
+/// Event 233's records. The FL release and event 169 select the width; the
+/// fixed record sentinels validate it. Without that metadata, a unique valid
+/// width is used, but an ambiguous payload is left unread rather than silently
+/// splitting its clips at the wrong stride.
+/// Pattern windows are signed ticks, while audio and automation windows are floats.
+pub(crate) fn items(data: &[u8], version: &str, flags: Option<u32>) -> Option<Vec<Item>> {
     if data.is_empty() {
         return Some(Vec::new());
     }
-    let len = [88, 80, 60, 32].into_iter().find(|&n| {
-        data.len().is_multiple_of(n) && data.chunks_exact(n).all(|r| r[4..6] == [0x00, 0x50])
-    })?;
+    let fits = |width: usize| {
+        data.len().is_multiple_of(width)
+            && data.chunks_exact(width).all(|record| {
+                record[4..6] == [0x00, 0x50]
+                    && record[16..19] == [0x78, 0x00, 0x40]
+                    && record[20..24] == [0x40, 0x64, 0x80, 0x80]
+            })
+    };
+    let len = match playlist_width(version, flags) {
+        // A known layout is authoritative. In particular, do not turn a
+        // variable-length playlist into ghost clips by trying another stride.
+        Some(width) if fits(width) => width,
+        Some(_) => return None,
+        None => {
+            let fitting = [32, 60, 80, 88]
+                .into_iter()
+                .filter(|&width| fits(width))
+                .collect::<Vec<_>>();
+            if fitting.len() != 1 {
+                return None;
+            }
+            fitting[0]
+        }
+    };
     let items = data.chunks_exact(len).map(|r| {
         let u32_at = |o: usize| u32::from_le_bytes(r[o..o + 4].try_into().expect("4 bytes"));
         let item = u16::from_le_bytes([r[6], r[7]]);
@@ -689,17 +770,19 @@ fn items(data: &[u8]) -> Option<Vec<Item>> {
         } else {
             Err(item)
         };
-        // Offsets: u32 pattern ticks from 24.2 (`ffffffff` none), f32 before and for other clips (-1 none).
         let offset = |o: usize| {
             let raw = u32_at(o);
-            let float = f32::from_bits(raw);
-            match raw {
-                u32::MAX => None,
-                _ if float == -1.0 => None,
-                _ if source.is_err() || (float.is_finite() && float >= 0.5) => {
-                    Some(f64::from(float))
+            if source.is_ok() {
+                // Pattern clips use signed tick offsets. FL 12.9 and later can
+                // store the unset value as float -1.0 instead of integer -1.
+                if raw == u32::MAX || raw == (-1.0f32).to_bits() {
+                    None
+                } else {
+                    Some(f64::from(i32::from_le_bytes(raw.to_le_bytes())))
                 }
-                _ => Some(f64::from(raw)),
+            } else {
+                let value = f32::from_bits(raw);
+                (raw != u32::MAX && value.is_finite() && value != -1.0).then_some(f64::from(value))
             }
         };
         Item {
@@ -978,6 +1061,7 @@ impl Build<'_> {
                 Some(0) | None => match sample(false) {
                     Some(sample) => samples.push(sample),
                     // An empty Sampler with notes (a placeholder, or another app's synth) plays our closest sound.
+                    // A disabled channel keeps its Mute control when this fallback loads.
                     None if notes => {
                         let loaded = gm::stand_in(self.song, i, &[&name], factory);
                         notices.push(format!("{name}: empty Sampler, plays {loaded}"));
@@ -987,15 +1071,26 @@ impl Build<'_> {
                 _ if ch.plugin.eq_ignore_ascii_case("3x Osc") => {
                     three_osc(self.song, i, ch, &project.version)
                 }
-                // A third-party plugin that is installed here plays itself, from its saved state.
-                _ if (ch.wrapped()).is_some_and(|p| crate::plugins::installed(&p)) => {
-                    let plugin = ch.wrapped().expect("checked");
-                    plugin_module(self.song, i, PLUGIN_INSTRUMENT, plugin);
-                }
                 _ => {
-                    let plugin = ch.plugin_name().unwrap_or_default();
-                    let loaded = gm::stand_in(self.song, i, &[&name, &plugin], factory);
-                    notices.push(format!("{name}: {plugin} replaced by {loaded}"));
+                    // Keep the wrapped plugin's identity and state even when it is not installed here. The song
+                    // format can save that data back; replacing it would discard the instrument the FLP names.
+                    if let Some(plugin) = ch.wrapped() {
+                        let installed = crate::plugins::installed(&plugin);
+                        plugin_module(self.song, i, PLUGIN_INSTRUMENT, plugin);
+                        if !installed {
+                            notices.push(format!(
+                                "{name}: saved plugin state kept; the plugin is not installed"
+                            ));
+                        }
+                    } else if let Some(sample) = sample(false) {
+                        // A native plugin's sample path is reusable even when the plugin itself is unavailable. Let
+                        // the project loader find and decode it; only a missing sample reaches the fallback below.
+                        samples.push(sample);
+                    } else {
+                        let plugin = ch.plugin_name().unwrap_or_default();
+                        let loaded = gm::stand_in(self.song, i, &[&name, &plugin], factory);
+                        notices.push(format!("{name}: {plugin} replaced by {loaded}"));
+                    }
                 }
             }
         }

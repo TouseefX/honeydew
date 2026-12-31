@@ -484,7 +484,7 @@ impl ProjectFiles {
 
     /// The bytes of the file at `path`, one [`Self::user_files`] listed, up to [`MAX_FILE_BYTES`].
     pub fn read_user_file(&self, path: &Path) -> Result<Vec<u8>, String> {
-        if self.copies {
+        if self.copies || (self.user.is_none() && self.user_copies.exists(path)) {
             return (self.user_copies.read(path)).map_err(|e| format!("{}: {e}", path.display()));
         }
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;

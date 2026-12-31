@@ -13,7 +13,7 @@ use super::event::Value;
 pub const TEXT_RUN_MIN: usize = 6;
 
 /// The event that marks a channel; its count must equal the header channel count.
-const CHANNEL_EVENT: u8 = 64;
+const CHANNEL_EVENT: u32 = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlignmentIssue {

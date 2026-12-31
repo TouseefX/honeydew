@@ -4,19 +4,27 @@ on:
   push:
     tags: ["v*"]
   # Builds an existing tag's source with this workflow and replaces its release's downloads.
+  # With no tag input, builds the current ref without publishing a release.
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to rebuild
-        required: true
+        description: Optional existing release tag to rebuild; defaults to the current ref
+        required: false
         type: string
+      android_only:
+        description: Build only Android and skip the other platform jobs
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ inputs.tag || github.ref_name }}
+  # Tagged runs use their tag. Untagged builds use the commit SHA as a
+  # slash-free artifact name; release uploads are guarded below.
+  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || github.sha) }}
   TRUNK_VERSION: v0.21.14
   BINARYEN_VERSION: version_133
   # The Alpine builds' image, pinned by its multi-arch digest.
@@ -24,6 +32,7 @@ env:
 
 jobs:
   desktop:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -75,6 +84,7 @@ jobs:
         shell: bash
         run: bash tools/package-desktop.sh "honeydew-${TAG}-${{ matrix.name }}" target/${{ matrix.target }}/release
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-*.*z*
@@ -122,7 +132,10 @@ jobs:
           ARCH=$arch VERSION="${TAG#v}" "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run \
             --runtime-file "$RUNNER_TEMP/runtime" AppDir "$dir.AppImage"
       - uses: softprops/action-gh-release@v2
-        if: contains(matrix.target, 'linux')
+        if: >-
+          contains(matrix.target, 'linux') &&
+          (github.ref_type == 'tag' ||
+            (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-*.AppImage
@@ -131,6 +144,7 @@ jobs:
   # Alpine and other musl Linux: built in the pinned Alpine image (tools/alpine-build.sh), packaged as the glibc Linux
   # tarballs are, without an AppImage.
   alpine:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -146,6 +160,7 @@ jobs:
       - name: Package
         run: bash tools/package-desktop.sh "honeydew-${TAG}-${{ matrix.name }}" target/release
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-*.*z*
@@ -154,6 +169,7 @@ jobs:
   # The sound library on its own, once per release: the parts joined, `content/` at its top, without the web's
   # gzipped copies (`*.gz`). A job of its own, so no build's failure can cost it, nor its upload a build's downloads.
   sounds:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -164,6 +180,7 @@ jobs:
           command -v zip >/dev/null || { sudo apt-get update && sudo apt-get install -y zip; }
           zip -dq "honeydew-${TAG}-sounds.zip" '*.gz'
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: honeydew-${{ env.TAG }}-sounds.zip
@@ -175,6 +192,7 @@ jobs:
       # release the apps' update check reads. Only what is missing is uploaded before it is published: a run cut short
       # is finished by the next.
       - name: Sound library release
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -198,6 +216,7 @@ jobs:
           gh release edit "$rel" --draft=false
 
   web:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -214,6 +233,7 @@ jobs:
           echo "WASM_OPT=$RUNNER_TEMP/binaryen-${BINARYEN_VERSION}/bin/wasm-opt" >> "$GITHUB_ENV"
       - run: tools/web-dist.sh --zip
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: target/honeydew-web-*.zip
@@ -225,6 +245,7 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - name: Prepare signing key
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -261,6 +282,7 @@ jobs:
       # Twice: with the sounds (-arm.apk), and without them (-arm-base.apk), which downloads them from the sound
       # library's release and is what the in-app updater installs.
       - name: Build signed APKs with and without sounds
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/honeydew-release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -270,10 +292,30 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
           tools/android-dist.sh --release
           tools/android-dist.sh --release --base
+      # Untagged build-only runs use the debug signing identity and need no release secrets.
+      - name: Build debug APKs with and without sounds
+        if: github.ref_type != 'tag' && (github.event_name != 'workflow_dispatch' || inputs.tag == '')
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
+          tools/android-dist.sh
+          tools/android-dist.sh --base
+      # Keep untagged build outputs downloadable without creating a release.
+      - name: Upload build-only APK artifacts
+        if: github.ref_type != 'tag' && (github.event_name != 'workflow_dispatch' || inputs.tag == '')
+        uses: actions/upload-artifact@v4
+        with:
+          name: honeydew-android-${{ env.TAG }}-debug
+          path: |
+            target/honeydew-android-*-arm-debug.apk
+            target/honeydew-android-*-arm-base-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/honeydew-release.jks"
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: |
@@ -284,6 +326,7 @@ jobs:
   # iOS (experimental): two unsigned IPAs, with and without the sounds (tools/ios-dist.sh), which AltStore, SideStore and
   # Sideloadly sign with the user's own Apple ID.
   ios:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -297,6 +340,7 @@ jobs:
           key: ios
       - run: tools/ios-dist.sh
       - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         with:
           tag_name: ${{ env.TAG }}
           files: target/honeydew-ios-*.ipa
