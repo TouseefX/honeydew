@@ -236,6 +236,7 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - name: Prepare signing key
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -272,6 +273,7 @@ jobs:
       # Twice: with the sounds (-arm.apk), and without them (-arm-base.apk), which downloads them from the sound
       # library's release and is what the in-app updater installs.
       - name: Build signed APKs with and without sounds
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/honeydew-release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -281,6 +283,13 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
           tools/android-dist.sh --release
           tools/android-dist.sh --release --base
+      # Untagged build-only runs use the debug signing identity and need no release secrets.
+      - name: Build debug APKs with and without sounds
+        if: github.ref_type != 'tag' && (github.event_name != 'workflow_dispatch' || inputs.tag == '')
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
+          tools/android-dist.sh
+          tools/android-dist.sh --base
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/honeydew-release.jks"
