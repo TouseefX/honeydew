@@ -11,6 +11,11 @@ on:
         description: Optional existing release tag to rebuild; defaults to the current ref
         required: false
         type: string
+      android_only:
+        description: Build only Android and skip the other platform jobs
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -27,6 +32,7 @@ env:
 
 jobs:
   desktop:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -138,6 +144,7 @@ jobs:
   # Alpine and other musl Linux: built in the pinned Alpine image (tools/alpine-build.sh), packaged as the glibc Linux
   # tarballs are, without an AppImage.
   alpine:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +169,7 @@ jobs:
   # The sound library on its own, once per release: the parts joined, `content/` at its top, without the web's
   # gzipped copies (`*.gz`). A job of its own, so no build's failure can cost it, nor its upload a build's downloads.
   sounds:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -208,6 +216,7 @@ jobs:
           gh release edit "$rel" --draft=false
 
   web:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -305,6 +314,7 @@ jobs:
   # iOS (experimental): two unsigned IPAs, with and without the sounds (tools/ios-dist.sh), which AltStore, SideStore and
   # Sideloadly sign with the user's own Apple ID.
   ios:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.android_only != true }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
