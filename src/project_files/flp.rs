@@ -9,8 +9,8 @@
 //! named, and loads into its channel (a DW Sampler playing the file, its root key at FL's).
 //!
 //! **A missing sample** keeps its channel, notes, volume and pan, and plays the closest sound of ours, guessed from
-//! the channel's and the sample's names. Disabled channels stay muted instead of being replaced. One summary lists
-//! every stand-in, preserved unavailable plugin and dropped effect, with `Locate samples…` when samples are missing:
+//! the channel's and the sample's names. Loading a fallback leaves a disabled channel's Mute control on. One summary
+//! lists every stand-in, preserved unavailable plugin and dropped effect, with `Locate samples…` when samples are missing:
 //! the user picks a folder, and each missing sample found there by name loads into its channel (a drum stand-in becomes
 //! a one-pad kit of it).
 
@@ -55,8 +55,8 @@ pub(super) struct Missing {
 
 impl ProjectFiles {
     /// Opens the FLP `bytes` of `path` (from the archive `entries`, which hold its samples) as a new untitled song
-    /// titled after the file: its samples found and kept, a stand-in for each missing one that is not disabled, and
-    /// the summary of missing or replaced data.
+    /// titled after the file: its samples found and kept, a stand-in for each missing one, and the summary of missing
+    /// or replaced data.
     pub(super) fn open_flp(
         &mut self,
         path: &Path,
@@ -183,14 +183,10 @@ impl ProjectFiles {
 
     /// A stand-in for the missing `sample` ([`gm::stand_in`]), remembered for `Locate samples…`; its summary line.
     fn stand_in(&mut self, song: &mut Song, sample: &SampleRef, dir: Option<PathBuf>) -> String {
-        let (id, name, muted) = {
-            let channel = &song.channels[sample.channel];
-            (channel.id, channel.name.clone(), channel.params.0[2] > 0.5)
-        };
+        let channel = &song.channels[sample.channel];
+        let (id, name) = (channel.id, channel.name.clone());
         let loaded = match sample.audio {
             true => "its audio clips stay silent".to_owned(),
-            // A disabled FLP channel remains muted and locatable, but is not replaced with another instrument.
-            false if muted => "channel stays muted; no replacement".to_owned(),
             false => {
                 let names = [name.as_str(), &file_stem(&sample.path)];
                 format!(
@@ -591,7 +587,15 @@ mod tests {
             song.channels[3].kind,
             ChannelKind::Synth(SynthKind::DwSampler)
         );
-        assert_eq!(song.channels[3].rack.modules.len(), 1);
+        assert_eq!(
+            song.channels[3]
+                .rack
+                .modules
+                .iter()
+                .filter(|m| m.type_id == crate::song::plugin::PLUGIN_INSTRUMENT)
+                .count(),
+            1
+        );
         assert_eq!(
             song.channels[3].rack.modules[0].type_id,
             crate::song::plugin::PLUGIN_INSTRUMENT
@@ -666,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disabled_missing_sample_is_kept_muted_and_not_replaced() {
+    fn a_disabled_missing_sample_keeps_mute_when_a_fallback_loads() {
         let project = flp(
             96,
             vec![
@@ -685,17 +689,11 @@ mod tests {
         let song = files.poll(&mut Song::default()).expect("the project opens");
         let channel = &song.channels[1];
         assert_eq!(channel.params.0[2], 1.0);
-        assert_eq!(channel.kind, ChannelKind::Synth(SynthKind::DwSampler));
-        assert_eq!(channel.rack.modules.len(), 1);
-        assert_eq!(channel.rack.modules[0].type_id, SynthKind::DwSampler.type_id());
         assert_eq!(files.missing_names(), ["missing.wav"]);
         let Some(Overlay::Message { lines, .. }) = files.take_overlay() else {
             panic!("one summary");
         };
-        assert!(lines.iter().any(|line| line.contains("channel stays muted; no replacement")));
-        assert!(!lines
-            .iter()
-            .any(|line| line.contains("replaced by") || line.contains("plays ")));
+        assert!(lines.iter().any(|line| line.contains("plays ")));
     }
 
     #[test]

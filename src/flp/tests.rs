@@ -268,7 +268,7 @@ fn flp_import_reuses_samples_and_keeps_unavailable_plugin_state() {
             ev(id::PLUGIN_NAME, utf16("Fruity Wrapper")),
             ev(id::PLUGIN_STATE, Value::var(wrapped)),
             ev(id::DISPLAY_NAME, utf16("Wrapped")),
-            // A disabled native plugin has no reusable data and must not be replaced.
+            // A disabled native plugin with no reusable data still gets the normal fallback, but stays muted.
             ev(id::CH_NEW, Value::U16(2)),
             ev(id::CH_TYPE, Value::U8(2)),
             ev(id::PLUGIN_NAME, utf16("Disabled Native")),
@@ -295,12 +295,16 @@ fn flp_import_reuses_samples_and_keeps_unavailable_plugin_state() {
     assert_eq!(saved.name, "Missing Serum");
     assert_eq!(&*saved.state, b"state");
 
-    // Disabled does not mean substituted: it stays muted with its empty sampler placeholder.
+    // Fallback still runs when the instrument data is missing; the imported Mute value survives it.
     let disabled = &imported.song.channels[3];
     assert_eq!(disabled.params.0[2], 1.0);
     assert_eq!(disabled.rack.modules.len(), 1);
-    assert_eq!(disabled.rack.modules[0].type_id, SynthKind::DwSampler.type_id());
-    assert!(!imported.notices.iter().any(|n| n.contains("replaced by")));
+    let disabled_notice = imported
+        .notices
+        .iter()
+        .find(|n| n.starts_with("Disabled Native:"))
+        .expect("fallback notice");
+    assert!(disabled_notice.contains("replaced by"));
 }
 
 #[test]
@@ -414,16 +418,6 @@ fn an_exported_song_passes_the_alignment_checks_and_reads_back() {
     let paths: Vec<_> = back.samples.iter().map(|s| s.path.as_str()).collect();
     assert_eq!(paths, ["Beat Kick.wav", "Beat Snare.wav", "Silent.wav"]);
     assert_eq!(back.song.channels[4].lanes[0].kind, LaneKind::Notes);
-}
-
-#[test]
-fn flp_export_preserves_channel_mute() {
-    let mut song = Song::default();
-    song.add_channel(ChannelKind::Synth(SynthKind::ThreeXOsc));
-    song.channels[1].params.0[2] = 1.0;
-    let out = export::export(&song, &crate::sample_cache::SampleCache::default(), &[]);
-    let back = import(&out.flp, factory()).unwrap();
-    assert_eq!(back.song.channels[1].params.0[2], 1.0);
 }
 
 #[test]

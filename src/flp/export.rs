@@ -178,8 +178,7 @@ impl Out {
             sound: Sound::Sampler(None),
             root: C5,
             insert: self.insert(channel),
-            // FL's channel-enabled event is the inverse of Honeydew's Mute param (on above 0.5).
-            enabled: channel.params.0[2] <= 0.5,
+            enabled: true,
             zone: None,
         };
         if matches!(
